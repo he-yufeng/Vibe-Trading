@@ -161,9 +161,76 @@ def test_non_iso_string_dates_use_chronology_not_lexical_order():
     assert not result.weights.iloc[-1:].equals(altered.weights.iloc[-1:])
 
 
-def test_unparseable_reordered_labels_fail_instead_of_sorting_lexically():
+@pytest.mark.parametrize("method", ["ic", "icir"])
+def test_lexically_monotonic_non_iso_union_uses_observation_time(method):
+    full = panel(np.tile(np.arange(1.0, 7.0), (12, 1)), columns=6)
+    full.index = pd.Index([f"2024/1/{day}" for day in range(2, 14)])
+    late = full.iloc[8:]
+    output_index = late.index.append(full.index[:8])
+    assert output_index.is_monotonic_increasing
+    assert not pd.to_datetime(output_index).is_monotonic_increasing
+
+    returns = full * 0.01
+    returns.iloc[1::2, -2:] = returns.iloc[1::2, [-1, -2]].to_numpy()
+    changed = returns.copy()
+    changed.loc[late.index] *= -1
+    opts = {"method": method, "min_periods": 2, "standardize": False}
+    result = combine_factors({"late": late, "full": full}, returns, **opts)
+    altered = combine_factors({"late": late, "full": full}, changed, **opts)
+    chronological = combine_factors({"full": full, "late": late}, returns, **opts)
+    earlier = full.index[2:4]
+
+    assert result.weights.index.equals(output_index)
+    assert result.composite.index.equals(output_index)
+    assert result.composite.loc[earlier].notna().all().all()
+    pd.testing.assert_frame_equal(
+        result.weights.loc[earlier], altered.weights.loc[earlier]
+    )
+    pd.testing.assert_frame_equal(
+        result.composite.loc[earlier], altered.composite.loc[earlier]
+    )
+    assert not result.composite.loc[full.index[-2:]].equals(
+        altered.composite.loc[full.index[-2:]]
+    )
+    pd.testing.assert_frame_equal(
+        result.weights,
+        chronological.weights.reindex(
+            index=output_index, columns=result.weights.columns
+        ),
+    )
+    pd.testing.assert_frame_equal(
+        result.composite, chronological.composite.reindex(output_index)
+    )
+
+
+def test_lexically_monotonic_non_iso_union_does_not_backfill_sparse_weights():
+    full = panel(np.tile(np.arange(1.0, 7.0), (12, 1)), columns=6)
+    full.index = pd.Index([f"2024/1/{day}" for day in range(2, 14)])
+    late = full.iloc[8:]
+    weights = pd.DataFrame(
+        {"late": [0.0, 1.0], "full": [1.0, 0.0]},
+        index=["2024/1/3", "2024/1/11"],
+    )
+    result = combine_factors(
+        {"late": late, "full": full},
+        method="explicit",
+        weights=weights,
+        standardize=False,
+    )
+
+    assert result.weights.index.equals(late.index.append(full.index[:8]))
+    assert result.weights.loc["2024/1/2"].isna().all()
+    assert result.composite.loc["2024/1/2"].isna().all()
+    assert result.weights.loc["2024/1/4"].tolist() == [0.0, 1.0]
+    pd.testing.assert_series_equal(
+        result.composite.loc["2024/1/4"], full.loc["2024/1/4"]
+    )
+
+
+@pytest.mark.parametrize("labels", [["later", "earlier", "middle"], ["a", "b", "c"]])
+def test_unparseable_labels_fail_instead_of_sorting_lexically(labels):
     full = panel(np.tile(np.arange(1.0, 7.0), (3, 1)), columns=6)
-    full.index = ["later", "earlier", "middle"]
+    full.index = labels
 
     with pytest.raises(ValueError, match="observation times must be parseable dates"):
         combine_factors(

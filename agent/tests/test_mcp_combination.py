@@ -8,6 +8,7 @@ import asyncio
 import json
 
 import numpy as np
+import pytest
 from fastmcp import Client
 
 import mcp_server
@@ -114,5 +115,76 @@ def test_non_iso_string_dates_keep_early_weights_over_mcp(monkeypatch):
         assert baseline_weights["index"] == altered_weights["index"] == dates
         assert baseline_weights["data"][2:6] == altered_weights["data"][2:6]
         assert baseline_weights["data"][-1] != altered_weights["data"][-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["ic", "icir"])
+def test_lexically_monotonic_non_iso_union_keeps_earlier_scores_over_mcp(
+    monkeypatch, method
+):
+    registry = build_registry(
+        policy=ToolPolicy.from_config(get_env_config()), include_shell_tools=False
+    )
+    monkeypatch.setattr(mcp_server, "_registry", registry)
+    dates = [f"2024/1/{day}" for day in range(2, 14)]
+    late_dates = dates[8:]
+    output_index = late_dates + dates[:8]
+    columns = [f"s{i}" for i in range(6)]
+    factor = np.tile(np.arange(1.0, 7.0), (12, 1))
+    returns = factor * 0.01
+    returns[1::2, -2:] = returns[1::2, [-1, -2]]
+
+    def panel(labels, values):
+        return {
+            "__dataframe__": {
+                "index": labels,
+                "columns": columns,
+                "data": np.asarray(values).tolist(),
+            }
+        }
+
+    def args(return_values):
+        return {
+            "action": "call",
+            "module": "combination",
+            "function": "combine_factors",
+            "kwargs": {
+                "panels": {
+                    "late": panel(late_dates, factor[8:]),
+                    "full": panel(dates, factor),
+                },
+                "returns": panel(dates, return_values),
+                "method": method,
+                "min_periods": 2,
+                "standardize": False,
+            },
+        }
+
+    changed = returns.copy()
+    changed[8:] *= -1
+
+    async def run():
+        async with Client(mcp_server.mcp) as client:
+            baseline_response = await client.call_tool("quantlib_call", args(returns))
+            altered_response = await client.call_tool("quantlib_call", args(changed))
+        baseline = json.loads(baseline_response.content[0].text)
+        altered = json.loads(altered_response.content[0].text)
+        assert baseline["ok"] and altered["ok"]
+        for name in ("weights", "composite"):
+            before = baseline["result"][name]["__dataframe__"]
+            after = altered["result"][name]["__dataframe__"]
+            assert before["index"] == after["index"] == output_index
+            positions = [output_index.index(dates[n]) for n in (2, 3)]
+            for position in positions:
+                assert all(
+                    isinstance(value, (int, float))
+                    for value in before["data"][position]
+                )
+                assert before["data"][position] == after["data"][position]
+            assert (
+                before["data"][output_index.index(dates[-1])]
+                != after["data"][output_index.index(dates[-1])]
+            )
 
     asyncio.run(run())
