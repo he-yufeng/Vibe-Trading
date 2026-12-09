@@ -128,6 +128,23 @@ def test_corrupt_card_is_an_error(isolated_env: Path) -> None:
     assert "parse error" in result["error"]
 
 
+def test_card_symlink_outside_run_dir_is_refused(
+    isolated_env: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    outside_card = outside / "run_card.json"
+    outside_card.write_text(json.dumps({"metrics": {"sharpe": 7.0}}), encoding="utf-8")
+    run_dir = _run_dir(isolated_env)
+    (run_dir / "run_card.json").symlink_to(outside_card)
+    hyp_id = _make_hypothesis()
+
+    result = _link(hypothesis_id=hyp_id, backtest_run_dir=str(run_dir))
+
+    assert result["status"] == "error"
+    assert "outside the run directory" in result["error"]
+    assert _stored(hyp_id).run_cards == []
+
+
 def test_directory_outside_run_roots_is_refused(isolated_env: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
     outside = tmp_path_factory.mktemp("outside")
     _write_card(outside, metrics={"sharpe": 1.0})

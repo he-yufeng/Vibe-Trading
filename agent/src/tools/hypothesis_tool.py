@@ -241,8 +241,20 @@ class LinkBacktestTool(FileBoundTool, BaseTool):
                 },
                 ensure_ascii=False,
             )
+        # ``safe_run_dir`` resolves the directory itself; a symlinked card
+        # inside it can still point outside, as the summary and run-artifact
+        # readers already guard against.
+        resolved_card = card_path.resolve()
+        if not resolved_card.is_relative_to(run_path):
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error": f"run_card.json resolves outside the run directory {run_path}",
+                },
+                ensure_ascii=False,
+            )
         try:
-            card = json.loads(card_path.read_text(encoding="utf-8"))
+            card = json.loads(resolved_card.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             return json.dumps(
                 {"status": "error", "error": f"run_card.json parse error: {exc}"},
